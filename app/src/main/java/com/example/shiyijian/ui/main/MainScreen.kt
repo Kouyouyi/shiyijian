@@ -173,6 +173,7 @@ fun MainScreen(
   var editorImagePath by rememberSaveable { mutableStateOf<String?>(null) }
   var editorInitialCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
   var selectedItemId by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingDeleteItemId by rememberSaveable { mutableStateOf<String?>(null) }
   var previewImagePath by rememberSaveable { mutableStateOf<String?>(null) }
   var pendingGallerySavePath by rememberSaveable { mutableStateOf<String?>(null) }
   var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -273,6 +274,7 @@ fun MainScreen(
   BackHandler {
     when {
       previewImagePath != null -> previewImagePath = null
+      pendingDeleteItemId != null -> pendingDeleteItemId = null
       selectedItemId != null -> selectedItemId = null
       editorImagePath != null -> {
         editorImagePath?.let(viewModel::discardImage)
@@ -398,7 +400,7 @@ fun MainScreen(
     },
     onPreviewImage = { previewImagePath = it.imagePath },
     onEditItem = { selectedItemId = it.id },
-    onDelete = viewModel::deleteClothing,
+    onDelete = { pendingDeleteItemId = it.id },
     onReorderCanvasLanes = viewModel::reorderCanvasLanes,
     snackbarHostState = snackbarHostState,
     modifier = modifier,
@@ -431,13 +433,7 @@ fun MainScreen(
         showCategoryManager = false
         showDefaultPurchaseDateDialog = true
       },
-      onAddCategory = viewModel::addCategory,
-      onRenameCategory = viewModel::renameCategory,
-      onDeleteCategory = viewModel::deleteCategory,
-      onReorderCategories = viewModel::reorderCategories,
-      onAddStorageLocationTag = viewModel::addStorageLocationTag,
-      onRenameStorageLocationTag = viewModel::renameStorageLocationTag,
-      onDeleteStorageLocationTag = viewModel::deleteStorageLocationTag,
+      onApplyManagementChanges = viewModel::applyManagementChanges,
     )
   }
 
@@ -488,6 +484,12 @@ fun MainScreen(
       storageLocationTags = uiState.storageLocationTags,
       onDismiss = { showBatchEditDialog = false },
       onAddStorageLocationTag = viewModel::addStorageLocationTag,
+      onDeleteAll = {
+        viewModel.deleteClothingBatch(selectedBatchItemIds)
+        showBatchEditDialog = false
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      },
       onApply = { updateStorageLocation, storageLocation, updatePurchaseDate, purchaseDateMillis ->
         viewModel.updateClothingBatch(
           itemIds = selectedBatchItemIds,
@@ -551,8 +553,7 @@ fun MainScreen(
           selectedItemId = null
         },
         onDelete = {
-          viewModel.deleteClothing(item)
-          selectedItemId = null
+          pendingDeleteItemId = item.id
         },
         onRotateImage = { degrees, onComplete -> viewModel.rotateImage(item.imagePath, degrees, onComplete) },
       )
@@ -567,6 +568,24 @@ fun MainScreen(
         saveImageToGallery(imagePath)
       },
     )
+  }
+
+  pendingDeleteItemId?.let { itemId ->
+    (uiState.items + uiState.dateFilteredItems).distinctBy { it.id }.firstOrNull { it.id == itemId }?.let { item ->
+      ConfirmDeleteDialog(
+        title = "删除衣服",
+        message = "确定删除这件衣服吗？删除后记录和 App 内图片都会被移除。",
+        onDismiss = { pendingDeleteItemId = null },
+        onConfirm = {
+          viewModel.deleteClothing(item)
+          if (selectedItemId == item.id) selectedItemId = null
+          selectedBatchItemIds = selectedBatchItemIds.filterNot { it == item.id }
+          pendingDeleteItemId = null
+        },
+      )
+    } ?: run {
+      pendingDeleteItemId = null
+    }
   }
 }
 
@@ -1959,6 +1978,7 @@ private fun BatchEditDialog(
   storageLocationTags: List<StorageLocationTag>,
   onDismiss: () -> Unit,
   onAddStorageLocationTag: (String) -> Unit,
+  onDeleteAll: () -> Unit,
   onApply: (
     updateStorageLocation: Boolean,
     storageLocation: String,
@@ -1970,9 +1990,23 @@ private fun BatchEditDialog(
   var storageLocation by rememberSaveable { mutableStateOf("") }
   var updatePurchaseDate by rememberSaveable { mutableStateOf(false) }
   var purchaseDateText by rememberSaveable { mutableStateOf("") }
+  var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
   val purchaseDateMillis = parseDateInput(purchaseDateText)
   val isPurchaseDateValid = !updatePurchaseDate || purchaseDateText.isBlank() || purchaseDateMillis != null
   val canApply = selectedCount > 0 && (updateStorageLocation || updatePurchaseDate) && isPurchaseDateValid
+
+  if (showDeleteConfirm) {
+    ConfirmDeleteDialog(
+      title = "全部删除",
+      message = "确定删除已选择的 $selectedCount 件衣服吗？删除后记录和 App 内图片都会被移除。",
+      onDismiss = { showDeleteConfirm = false },
+      onConfirm = {
+        showDeleteConfirm = false
+        onDeleteAll()
+      },
+    )
+    return
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -2033,6 +2067,39 @@ private fun BatchEditDialog(
         },
       ) {
         Text("应用")
+      }
+    },
+    dismissButton = {
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(
+          enabled = selectedCount > 0,
+          onClick = { showDeleteConfirm = true },
+        ) {
+          Text("全部删除")
+        }
+        TextButton(onClick = onDismiss) {
+          Text("取消")
+        }
+      }
+    },
+  )
+}
+
+@Composable
+private fun ConfirmDeleteDialog(
+  title: String,
+  message: String,
+  confirmText: String = "确认删除",
+  onDismiss: () -> Unit,
+  onConfirm: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(title) },
+    text = { Text(message) },
+    confirmButton = {
+      Button(onClick = onConfirm) {
+        Text(confirmText)
       }
     },
     dismissButton = {
@@ -2537,18 +2604,43 @@ private fun CategoryManagerDialog(
   onDismiss: () -> Unit,
   onOpenPurchaseFilter: () -> Unit,
   onOpenDefaultPurchaseDate: () -> Unit,
-  onAddCategory: (String) -> Unit,
-  onRenameCategory: (WardrobeCategory, String) -> Unit,
-  onDeleteCategory: (WardrobeCategory) -> Unit,
-  onReorderCategories: (List<String>) -> Unit,
-  onAddStorageLocationTag: (String) -> Unit,
-  onRenameStorageLocationTag: (StorageLocationTag, String) -> Unit,
-  onDeleteStorageLocationTag: (StorageLocationTag) -> Unit,
+  onApplyManagementChanges: (List<WardrobeCategory>, List<StorageLocationTag>) -> Unit,
 ) {
   var newCategoryName by rememberSaveable { mutableStateOf("") }
   var newStorageLocationName by rememberSaveable { mutableStateOf("") }
-  var editedNames by remember(categories) { mutableStateOf(categories.associate { it.id to it.name }) }
-  var editedStorageLocationNames by remember(storageLocationTags) { mutableStateOf(storageLocationTags.associate { it.id to it.name }) }
+  var draftCategories by remember(categories) { mutableStateOf(categories) }
+  var draftStorageLocationTags by remember(storageLocationTags) { mutableStateOf(storageLocationTags) }
+  var deletedCategoryIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+  var deletedStorageLocationTagIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+  var pendingCategoryDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingStorageLocationDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+  val deletedCategoryIdSet = deletedCategoryIds.toSet()
+  val deletedStorageLocationTagIdSet = deletedStorageLocationTagIds.toSet()
+  val remainingCategoryCount = draftCategories.count { it.id !in deletedCategoryIdSet }
+  val activeDraftCategories = draftCategories.filter { it.id !in deletedCategoryIdSet }
+  val activeDraftStorageLocationTags = draftStorageLocationTags.filter { it.id !in deletedStorageLocationTagIdSet }
+  val cleanCategoryNames = activeDraftCategories.map { it.name.trim() }
+  val cleanStorageLocationNames = activeDraftStorageLocationTags.map { it.name.trim() }
+  val hasBlankCategory = cleanCategoryNames.any { it.isBlank() }
+  val hasDuplicateCategory = cleanCategoryNames.distinct().size != cleanCategoryNames.size
+  val hasBlankStorageLocation = cleanStorageLocationNames.any { it.isBlank() }
+  val hasDuplicateStorageLocation = cleanStorageLocationNames.distinct().size != cleanStorageLocationNames.size
+  val canApply =
+    activeDraftCategories.isNotEmpty() &&
+      !hasBlankCategory &&
+      !hasDuplicateCategory &&
+      !hasBlankStorageLocation &&
+      !hasDuplicateStorageLocation
+
+  LaunchedEffect(draftCategories) {
+    val currentCategoryIds = draftCategories.map { it.id }.toSet()
+    deletedCategoryIds = deletedCategoryIds.filter { it in currentCategoryIds }
+  }
+
+  LaunchedEffect(draftStorageLocationTags) {
+    val currentTagIds = draftStorageLocationTags.map { it.id }.toSet()
+    deletedStorageLocationTagIds = deletedStorageLocationTagIds.filter { it in currentTagIds }
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -2583,15 +2675,32 @@ private fun CategoryManagerDialog(
             singleLine = true,
           )
           Button(
+            enabled =
+              newCategoryName.trim().isNotBlank() &&
+                activeDraftCategories.none { it.name.trim() == newCategoryName.trim() },
             onClick = {
-              onAddCategory(newCategoryName)
+              draftCategories = draftCategories + WardrobeCategory(name = newCategoryName.trim())
               newCategoryName = ""
             },
           ) {
             Text("添加")
           }
         }
-        categories.forEachIndexed { index, category ->
+        if (activeDraftCategories.isEmpty()) {
+          Text(
+            text = "至少保留一个分类",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        } else if (hasBlankCategory || hasDuplicateCategory) {
+          Text(
+            text = if (hasBlankCategory) "分类名称不能为空" else "分类名称不能重复",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+        draftCategories.forEachIndexed { index, category ->
+          val isMarkedForDelete = category.id in deletedCategoryIdSet
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -2599,42 +2708,61 @@ private fun CategoryManagerDialog(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               OutlinedTextField(
-                value = editedNames[category.id] ?: category.name,
-                onValueChange = { value -> editedNames = editedNames + (category.id to value) },
+                value = category.name,
+                onValueChange = { value ->
+                  draftCategories =
+                    draftCategories.map { draft ->
+                      if (draft.id == category.id) draft.copy(name = value) else draft
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 label = { Text("分类名称") },
+                enabled = !isMarkedForDelete,
                 singleLine = true,
               )
               Column {
                 IconButton(
                   onClick = {
-                    onReorderCategories(categories.moved(fromIndex = index, toIndex = index - 1).map { it.id })
+                    draftCategories = draftCategories.moved(fromIndex = index, toIndex = index - 1)
                   },
-                  enabled = index > 0,
+                  enabled = !isMarkedForDelete && index > 0,
                   modifier = Modifier.size(32.dp),
                 ) {
                   Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上移${category.name}")
                 }
                 IconButton(
                   onClick = {
-                    onReorderCategories(categories.moved(fromIndex = index, toIndex = index + 1).map { it.id })
+                    draftCategories = draftCategories.moved(fromIndex = index, toIndex = index + 1)
                   },
-                  enabled = index < categories.lastIndex,
+                  enabled = !isMarkedForDelete && index < draftCategories.lastIndex,
                   modifier = Modifier.size(32.dp),
                 ) {
                   Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下移${category.name}")
                 }
               }
-              IconButton(onClick = { onDeleteCategory(category) }) {
-                Icon(Icons.Outlined.Delete, contentDescription = "删除${category.name}")
+              IconButton(
+                enabled = isMarkedForDelete || remainingCategoryCount > 1,
+                onClick = {
+                  if (isMarkedForDelete) {
+                    deletedCategoryIds = deletedCategoryIds.filterNot { it == category.id }
+                  } else {
+                    pendingCategoryDeleteId = category.id
+                  }
+                },
+              ) {
+                Icon(
+                  imageVector = if (isMarkedForDelete) Icons.Outlined.Close else Icons.Outlined.Delete,
+                  contentDescription = if (isMarkedForDelete) "取消删除${category.name}" else "删除${category.name}",
+                )
               }
             }
-            TextButton(
-              modifier = Modifier.align(Alignment.End),
-              enabled = (editedNames[category.id] ?: category.name).trim() != category.name,
-              onClick = { onRenameCategory(category, editedNames[category.id].orEmpty()) },
-            ) {
-              Text("保存修改")
+            if (isMarkedForDelete) {
+              Text(
+                text = "已标记删除，点击完成后生效",
+                modifier = Modifier.align(Alignment.End),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+              )
             }
           }
         }
@@ -2652,22 +2780,33 @@ private fun CategoryManagerDialog(
             singleLine = true,
           )
           Button(
+            enabled =
+              newStorageLocationName.trim().isNotBlank() &&
+                activeDraftStorageLocationTags.none { it.name.trim() == newStorageLocationName.trim() },
             onClick = {
-              onAddStorageLocationTag(newStorageLocationName)
+              draftStorageLocationTags = draftStorageLocationTags + StorageLocationTag(name = newStorageLocationName.trim())
               newStorageLocationName = ""
             },
           ) {
             Text("添加")
           }
         }
-        if (storageLocationTags.isEmpty()) {
+        if (draftStorageLocationTags.isEmpty()) {
           Text(
             text = "暂无收纳位置",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        storageLocationTags.forEach { tag ->
+        if (hasBlankStorageLocation || hasDuplicateStorageLocation) {
+          Text(
+            text = if (hasBlankStorageLocation) "收纳位置不能为空" else "收纳位置不能重复",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+        draftStorageLocationTags.forEach { tag ->
+          val isMarkedForDelete = tag.id in deletedStorageLocationTagIdSet
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -2675,33 +2814,94 @@ private fun CategoryManagerDialog(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               OutlinedTextField(
-                value = editedStorageLocationNames[tag.id] ?: tag.name,
-                onValueChange = { value -> editedStorageLocationNames = editedStorageLocationNames + (tag.id to value) },
+                value = tag.name,
+                onValueChange = { value ->
+                  draftStorageLocationTags =
+                    draftStorageLocationTags.map { draft ->
+                      if (draft.id == tag.id) draft.copy(name = value) else draft
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 label = { Text("收纳位置") },
+                enabled = !isMarkedForDelete,
                 singleLine = true,
               )
-              IconButton(onClick = { onDeleteStorageLocationTag(tag) }) {
-                Icon(Icons.Outlined.Delete, contentDescription = "删除${tag.name}")
+              IconButton(
+                onClick = {
+                  if (isMarkedForDelete) {
+                    deletedStorageLocationTagIds = deletedStorageLocationTagIds.filterNot { it == tag.id }
+                  } else {
+                    pendingStorageLocationDeleteId = tag.id
+                  }
+                },
+              ) {
+                Icon(
+                  imageVector = if (isMarkedForDelete) Icons.Outlined.Close else Icons.Outlined.Delete,
+                  contentDescription = if (isMarkedForDelete) "取消删除${tag.name}" else "删除${tag.name}",
+                )
               }
             }
-            TextButton(
-              modifier = Modifier.align(Alignment.End),
-              enabled = (editedStorageLocationNames[tag.id] ?: tag.name).trim() != tag.name,
-              onClick = { onRenameStorageLocationTag(tag, editedStorageLocationNames[tag.id].orEmpty()) },
-            ) {
-              Text("保存修改")
+            if (isMarkedForDelete) {
+              Text(
+                text = "已标记删除，点击完成后生效",
+                modifier = Modifier.align(Alignment.End),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+              )
             }
           }
         }
       }
     },
     confirmButton = {
-      TextButton(onClick = onDismiss) {
+      Button(
+        enabled = canApply,
+        onClick = {
+          onApplyManagementChanges(activeDraftCategories, activeDraftStorageLocationTags)
+          onDismiss()
+        },
+      ) {
         Text("完成")
       }
     },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("取消")
+      }
+    },
   )
+
+  pendingCategoryDeleteId?.let { categoryId ->
+    draftCategories.firstOrNull { it.id == categoryId }?.let { category ->
+      ConfirmDeleteDialog(
+        title = "删除分类",
+        message = "确定删除“${category.name}”吗？这个分类下的衣服会移动到剩余第一个分类。确认后会先标记删除，点击设置里的完成后才会生效。",
+        onDismiss = { pendingCategoryDeleteId = null },
+        onConfirm = {
+          deletedCategoryIds = (deletedCategoryIds + category.id).distinct()
+          pendingCategoryDeleteId = null
+        },
+      )
+    } ?: run {
+      pendingCategoryDeleteId = null
+    }
+  }
+
+  pendingStorageLocationDeleteId?.let { tagId ->
+    draftStorageLocationTags.firstOrNull { it.id == tagId }?.let { tag ->
+      ConfirmDeleteDialog(
+        title = "删除收纳位置",
+        message = "确定删除“${tag.name}”吗？完全匹配这个位置的衣服会清空收纳位置。确认后会先标记删除，点击设置里的完成后才会生效。",
+        onDismiss = { pendingStorageLocationDeleteId = null },
+        onConfirm = {
+          deletedStorageLocationTagIds = (deletedStorageLocationTagIds + tag.id).distinct()
+          pendingStorageLocationDeleteId = null
+        },
+      )
+    } ?: run {
+      pendingStorageLocationDeleteId = null
+    }
+  }
 }
 
 @Composable

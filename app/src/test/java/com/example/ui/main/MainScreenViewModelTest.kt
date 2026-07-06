@@ -164,6 +164,21 @@ class MainScreenViewModelTest {
   }
 
   @Test
+  fun deleteClothingBatch_removesSelectedItemsOnly() = runTest {
+    val category = WardrobeCategory(id = "top", name = "上衣")
+    val first = ClothingItem(id = "first", categoryId = category.id, imagePath = "/tmp/first.jpg")
+    val second = ClothingItem(id = "second", categoryId = category.id, imagePath = "/tmp/second.jpg")
+    val third = ClothingItem(id = "third", categoryId = category.id, imagePath = "/tmp/third.jpg")
+    val repository = FakeWardrobeRepository(initialCategories = listOf(category), initialItems = listOf(first, second, third))
+    val viewModel = MainScreenViewModel(repository)
+
+    viewModel.deleteClothingBatch(listOf(first.id, third.id))
+    advanceUntilIdle()
+
+    assertEquals(listOf(second.id), repository.items.value.map { it.id })
+  }
+
+  @Test
   fun reorderCategories_updatesClosetOrderAndDefaultCanvasOrder() = runTest {
     val top = WardrobeCategory(id = "top", name = "上衣")
     val bottom = WardrobeCategory(id = "bottom", name = "下装")
@@ -185,6 +200,38 @@ class MainScreenViewModelTest {
     val state = viewModel.uiState.first { it.categories.map { category -> category.id } == listOf(bottom.id, top.id, shoes.id) }
     assertEquals(listOf(bottom.id, top.id, shoes.id), state.categories.map { it.id })
     assertEquals(listOf(bottom.id, top.id), state.canvasLanes.map { it.categoryId })
+  }
+
+  @Test
+  fun applyManagementChanges_savesDraftCategoriesAndStorageLocations() = runTest {
+    val top = WardrobeCategory(id = "top", name = "上衣")
+    val bottom = WardrobeCategory(id = "bottom", name = "下装")
+    val left = StorageLocationTag(id = "left", name = "衣柜左侧")
+    val right = StorageLocationTag(id = "right", name = "衣柜右侧")
+    val accessory = WardrobeCategory(id = "accessory", name = "配饰")
+    val repository =
+      FakeWardrobeRepository(
+        initialCategories = listOf(top, bottom),
+        initialStorageLocationTags = listOf(left, right),
+        initialItems =
+          listOf(
+            ClothingItem(id = "a", categoryId = bottom.id, imagePath = "/tmp/a.jpg", storageLocation = left.name),
+            ClothingItem(id = "b", categoryId = top.id, imagePath = "/tmp/b.jpg", storageLocation = right.name),
+          ),
+      )
+    val viewModel = MainScreenViewModel(repository)
+
+    viewModel.applyManagementChanges(
+      categories = listOf(accessory, top.copy(name = "上装")),
+      storageLocationTags = listOf(left.copy(name = "衣柜上层")),
+    )
+    advanceUntilIdle()
+
+    assertEquals(listOf("配饰", "上装"), repository.categories.value.map { it.name })
+    assertEquals(listOf("衣柜上层"), repository.storageLocationTags.value.map { it.name })
+    assertEquals(listOf(accessory.id, top.id), repository.categories.value.map { it.id })
+    assertEquals(listOf(accessory.id, top.id), repository.items.value.map { it.categoryId })
+    assertEquals(listOf("衣柜上层", ""), repository.items.value.map { it.storageLocation })
   }
 
   @Test
@@ -430,6 +477,11 @@ private class FakeWardrobeRepository(
     backingItems.value = backingItems.value.filterNot { it.id == id }
   }
 
+  override suspend fun deleteItems(ids: List<String>) {
+    val targetIds = ids.distinct().toSet()
+    backingItems.value = backingItems.value.filterNot { it.id in targetIds }
+  }
+
   override suspend fun reorderItems(itemIds: List<String>) {
     val itemById = backingItems.value.associateBy { it.id }
     val reorderedItems = itemIds.distinct().mapNotNull { itemById[it] }
@@ -480,6 +532,41 @@ private class FakeWardrobeRepository(
     backingCategories.value =
       backingCategories.value.map { category ->
         if (category.id in reorderedIds) reorderedCategories[reorderedIndex++] else category
+      }
+  }
+
+  override suspend fun applyManagementChanges(
+    categories: List<WardrobeCategory>,
+    storageLocationTags: List<StorageLocationTag>,
+  ) {
+    val nextCategories = categories.map { it.copy(name = it.name.trim()) }
+    val nextStorageLocationTags = storageLocationTags.map { it.copy(name = it.name.trim()) }
+    val validCategoryIds = nextCategories.map { it.id }.toSet()
+    val fallbackCategoryId = nextCategories.first().id
+    val oldTagsById = backingStorageLocationTags.value.associateBy { it.id }
+    val deletedTagNames =
+      backingStorageLocationTags.value
+        .filter { tag -> nextStorageLocationTags.none { it.id == tag.id } }
+        .map { it.name }
+        .toSet()
+    val renamedTagsByOldName =
+      nextStorageLocationTags.mapNotNull { tag ->
+        val oldTag = oldTagsById[tag.id]
+        if (oldTag != null && oldTag.name != tag.name) oldTag.name to tag.name else null
+      }.toMap()
+    backingCategories.value = nextCategories
+    backingStorageLocationTags.value = nextStorageLocationTags
+    backingItems.value =
+      backingItems.value.map { item ->
+        item.copy(
+          categoryId = if (item.categoryId in validCategoryIds) item.categoryId else fallbackCategoryId,
+          storageLocation =
+            when {
+              item.storageLocation in deletedTagNames -> ""
+              item.storageLocation in renamedTagsByOldName -> renamedTagsByOldName.getValue(item.storageLocation)
+              else -> item.storageLocation
+            },
+        )
       }
   }
 

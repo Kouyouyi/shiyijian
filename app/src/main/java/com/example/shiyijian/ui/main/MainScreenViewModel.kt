@@ -248,6 +248,18 @@ class MainScreenViewModel(
     }
   }
 
+  fun deleteClothingBatch(itemIds: List<String>) {
+    val cleanItemIds = itemIds.distinct()
+    if (cleanItemIds.isEmpty()) {
+      message.value = "请先选择衣服"
+      return
+    }
+    viewModelScope.launch {
+      repository.deleteItems(cleanItemIds)
+      message.value = "已删除 ${cleanItemIds.size} 件衣服"
+    }
+  }
+
   fun reorderClothingItems(itemIds: List<String>) {
     viewModelScope.launch {
       repository.reorderItems(itemIds)
@@ -290,6 +302,22 @@ class MainScreenViewModel(
       } else {
         message.value = "至少保留一个分类"
       }
+    }
+  }
+
+  fun deleteCategories(categories: List<WardrobeCategory>) {
+    val categoryIds = categories.map { it.id }.distinct()
+    if (categoryIds.isEmpty()) return
+    viewModelScope.launch {
+      var deletedCount = 0
+      categoryIds.forEach { categoryId ->
+        val deleted = repository.deleteCategory(categoryId)
+        if (deleted) {
+          if (selectedCategoryId.value == categoryId) selectedCategoryId.value = null
+          deletedCount += 1
+        }
+      }
+      message.value = if (deletedCount > 0) "已删除 $deletedCount 个分类" else "至少保留一个分类"
     }
   }
 
@@ -336,6 +364,45 @@ class MainScreenViewModel(
     viewModelScope.launch {
       val deleted = repository.deleteStorageLocationTag(tag.id)
       message.value = if (deleted) "已删除收纳位置" else "收纳位置不存在"
+    }
+  }
+
+  fun deleteStorageLocationTags(tags: List<StorageLocationTag>) {
+    val tagIds = tags.map { it.id }.distinct()
+    if (tagIds.isEmpty()) return
+    viewModelScope.launch {
+      var deletedCount = 0
+      tagIds.forEach { tagId ->
+        if (repository.deleteStorageLocationTag(tagId)) deletedCount += 1
+      }
+      message.value = if (deletedCount > 0) "已删除 $deletedCount 个收纳位置" else "收纳位置不存在"
+    }
+  }
+
+  fun applyManagementChanges(
+    categories: List<WardrobeCategory>,
+    storageLocationTags: List<StorageLocationTag>,
+  ) {
+    val cleanCategories = categories.map { it.copy(name = it.name.trim()) }.filter { it.name.isNotBlank() }
+    val cleanStorageLocationTags = storageLocationTags.map { it.copy(name = it.name.trim()) }.filter { it.name.isNotBlank() }
+    if (cleanCategories.isEmpty()) {
+      message.value = "至少保留一个分类"
+      return
+    }
+    if (cleanCategories.map { it.name }.distinct().size != cleanCategories.size) {
+      message.value = "分类已存在"
+      return
+    }
+    if (cleanStorageLocationTags.map { it.name }.distinct().size != cleanStorageLocationTags.size) {
+      message.value = "收纳位置已存在"
+      return
+    }
+    viewModelScope.launch {
+      repository.applyManagementChanges(cleanCategories, cleanStorageLocationTags)
+      if (selectedCategoryId.value != null && cleanCategories.none { it.id == selectedCategoryId.value }) {
+        selectedCategoryId.value = null
+      }
+      message.value = "设置已保存"
     }
   }
 

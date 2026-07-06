@@ -49,11 +49,16 @@ interface WardrobeRepository {
     purchaseDateMillis: Long?,
   )
   suspend fun deleteItem(id: String)
+  suspend fun deleteItems(ids: List<String>)
   suspend fun reorderItems(itemIds: List<String>)
   suspend fun addCategory(name: String): WardrobeCategory?
   suspend fun renameCategory(id: String, name: String): Boolean
   suspend fun deleteCategory(id: String): Boolean
   suspend fun reorderCategories(categoryIds: List<String>)
+  suspend fun applyManagementChanges(
+    categories: List<WardrobeCategory>,
+    storageLocationTags: List<StorageLocationTag>,
+  )
   suspend fun reorderCanvasLanes(categoryIds: List<String>)
   suspend fun addStorageLocationTag(name: String): StorageLocationTag?
   suspend fun renameStorageLocationTag(id: String, name: String): Boolean
@@ -196,6 +201,21 @@ class FileWardrobeRepository(context: Context) : WardrobeRepository {
     }
   }
 
+  override suspend fun deleteItems(ids: List<String>) {
+    withContext(Dispatchers.IO) {
+      val targetIds = ids.distinct().toSet()
+      if (targetIds.isEmpty()) return@withContext
+
+      val deletedItems = _items.value.filter { it.id in targetIds }
+      if (deletedItems.isEmpty()) return@withContext
+
+      val nextItems = _items.value.filterNot { it.id in targetIds }
+      saveItems(nextItems)
+      _items.value = nextItems
+      deletedItems.forEach { item -> deleteImage(item.imagePath) }
+    }
+  }
+
   override suspend fun reorderItems(itemIds: List<String>) {
     withContext(Dispatchers.IO) {
       val currentItems = _items.value
@@ -293,6 +313,66 @@ class FileWardrobeRepository(context: Context) : WardrobeRepository {
       if (nextCategories == currentCategories) return@withContext
       saveCategories(nextCategories)
       _categories.value = nextCategories
+    }
+  }
+
+  override suspend fun applyManagementChanges(
+    categories: List<WardrobeCategory>,
+    storageLocationTags: List<StorageLocationTag>,
+  ) {
+    withContext(Dispatchers.IO) {
+      val currentStorageLocationTags = _storageLocationTags.value
+      val currentTagsById = currentStorageLocationTags.associateBy { it.id }
+      val nextCategories =
+        categories
+          .map { category -> category.copy(name = category.name.trim()) }
+          .filter { it.name.isNotBlank() }
+          .distinctBy { it.id }
+      val nextStorageLocationTags =
+        storageLocationTags
+          .map { tag -> tag.copy(name = tag.name.trim()) }
+          .filter { it.name.isNotBlank() }
+          .distinctBy { it.id }
+      if (nextCategories.isEmpty()) return@withContext
+
+      val validCategoryIds = nextCategories.map { it.id }.toSet()
+      val fallbackCategoryId = nextCategories.first().id
+      val deletedTagNames =
+        currentStorageLocationTags
+          .filter { tag -> nextStorageLocationTags.none { it.id == tag.id } }
+          .map { it.name }
+          .toSet()
+      val renamedTagsByOldName =
+        nextStorageLocationTags.mapNotNull { tag ->
+          val currentTag = currentTagsById[tag.id]
+          if (currentTag != null && currentTag.name != tag.name) currentTag.name to tag.name else null
+        }.toMap()
+      val now = System.currentTimeMillis()
+      val nextItems =
+        _items.value.map { item ->
+          val nextCategoryId = if (item.categoryId in validCategoryIds) item.categoryId else fallbackCategoryId
+          val nextStorageLocation =
+            when {
+              item.storageLocation in deletedTagNames -> ""
+              item.storageLocation in renamedTagsByOldName -> renamedTagsByOldName.getValue(item.storageLocation)
+              else -> item.storageLocation
+            }
+          if (nextCategoryId == item.categoryId && nextStorageLocation == item.storageLocation) {
+            item
+          } else {
+            item.copy(categoryId = nextCategoryId, storageLocation = nextStorageLocation, updatedAt = now)
+          }
+        }
+      val nextCanvasLanes = _canvasLanes.value.filter { it.categoryId in validCategoryIds }
+
+      saveCategories(nextCategories)
+      saveStorageLocationTags(nextStorageLocationTags)
+      saveItems(nextItems)
+      saveCanvasLanes(nextCanvasLanes)
+      _categories.value = nextCategories
+      _storageLocationTags.value = nextStorageLocationTags
+      _items.value = nextItems
+      _canvasLanes.value = nextCanvasLanes
     }
   }
 
