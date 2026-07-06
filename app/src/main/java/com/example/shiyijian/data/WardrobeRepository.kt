@@ -41,6 +41,13 @@ interface WardrobeRepository {
 
   suspend fun addItem(categoryId: String, imagePath: String, note: String, storageLocation: String, purchaseDateMillis: Long?)
   suspend fun updateItem(id: String, categoryId: String, note: String, storageLocation: String, purchaseDateMillis: Long?)
+  suspend fun updateItemsBatch(
+    itemIds: List<String>,
+    updateStorageLocation: Boolean,
+    storageLocation: String,
+    updatePurchaseDate: Boolean,
+    purchaseDateMillis: Long?,
+  )
   suspend fun deleteItem(id: String)
   suspend fun reorderItems(itemIds: List<String>)
   suspend fun addCategory(name: String): WardrobeCategory?
@@ -135,6 +142,45 @@ class FileWardrobeRepository(context: Context) : WardrobeRepository {
             item
           }
         }
+      saveItems(nextItems)
+      _items.value = nextItems
+    }
+  }
+
+  override suspend fun updateItemsBatch(
+    itemIds: List<String>,
+    updateStorageLocation: Boolean,
+    storageLocation: String,
+    updatePurchaseDate: Boolean,
+    purchaseDateMillis: Long?,
+  ) {
+    withContext(Dispatchers.IO) {
+      val targetIds = itemIds.distinct().toSet()
+      if (targetIds.isEmpty() || (!updateStorageLocation && !updatePurchaseDate)) return@withContext
+
+      val cleanStorageLocation = storageLocation.trim()
+      val now = System.currentTimeMillis()
+      var changed = false
+      val nextItems =
+        _items.value.map { item ->
+          if (item.id !in targetIds) {
+            item
+          } else {
+            val nextStorageLocation = if (updateStorageLocation) cleanStorageLocation else item.storageLocation
+            val nextPurchaseDateMillis = if (updatePurchaseDate) purchaseDateMillis else item.purchaseDateMillis
+            if (nextStorageLocation == item.storageLocation && nextPurchaseDateMillis == item.purchaseDateMillis) {
+              item
+            } else {
+              changed = true
+              item.copy(
+                storageLocation = nextStorageLocation,
+                purchaseDateMillis = nextPurchaseDateMillis,
+                updatedAt = now,
+              )
+            }
+          }
+        }
+      if (!changed) return@withContext
       saveItems(nextItems)
       _items.value = nextItems
     }

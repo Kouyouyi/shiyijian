@@ -121,6 +121,49 @@ class MainScreenViewModelTest {
   }
 
   @Test
+  fun updateClothingBatch_updatesOnlySelectedFieldsForSelectedItems() = runTest {
+    val category = WardrobeCategory(id = "top", name = "上衣")
+    val first =
+      ClothingItem(
+        id = "first",
+        categoryId = category.id,
+        imagePath = "/tmp/first.jpg",
+        storageLocation = "衣柜",
+        purchaseDateMillis = 1_000L,
+      )
+    val second =
+      ClothingItem(
+        id = "second",
+        categoryId = category.id,
+        imagePath = "/tmp/second.jpg",
+        storageLocation = "抽屉",
+        purchaseDateMillis = null,
+      )
+    val third =
+      ClothingItem(
+        id = "third",
+        categoryId = category.id,
+        imagePath = "/tmp/third.jpg",
+        storageLocation = "鞋柜",
+        purchaseDateMillis = 3_000L,
+      )
+    val repository = FakeWardrobeRepository(initialCategories = listOf(category), initialItems = listOf(first, second, third))
+    val viewModel = MainScreenViewModel(repository)
+
+    viewModel.updateClothingBatch(
+      itemIds = listOf(first.id, second.id),
+      updateStorageLocation = true,
+      storageLocation = " 右侧衣柜 ",
+      updatePurchaseDate = true,
+      purchaseDateMillis = 2_000L,
+    )
+    advanceUntilIdle()
+
+    assertEquals(listOf("右侧衣柜", "右侧衣柜", "鞋柜"), repository.items.value.map { it.storageLocation })
+    assertEquals(listOf(2_000L, 2_000L, 3_000L), repository.items.value.map { it.purchaseDateMillis })
+  }
+
+  @Test
   fun reorderCategories_updatesClosetOrderAndDefaultCanvasOrder() = runTest {
     val top = WardrobeCategory(id = "top", name = "上衣")
     val bottom = WardrobeCategory(id = "bottom", name = "下装")
@@ -357,6 +400,28 @@ private class FakeWardrobeRepository(
           )
         } else {
           item
+        }
+      }
+  }
+
+  override suspend fun updateItemsBatch(
+    itemIds: List<String>,
+    updateStorageLocation: Boolean,
+    storageLocation: String,
+    updatePurchaseDate: Boolean,
+    purchaseDateMillis: Long?,
+  ) {
+    val targetIds = itemIds.distinct().toSet()
+    val cleanStorageLocation = storageLocation.trim()
+    backingItems.value =
+      backingItems.value.map { item ->
+        if (item.id !in targetIds) {
+          item
+        } else {
+          item.copy(
+            storageLocation = if (updateStorageLocation) cleanStorageLocation else item.storageLocation,
+            purchaseDateMillis = if (updatePurchaseDate) purchaseDateMillis else item.purchaseDateMillis,
+          )
         }
       }
   }

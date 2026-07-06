@@ -1,10 +1,12 @@
 package com.example.shiyijian.ui.main
 
 import android.Manifest
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -67,12 +70,14 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ElevatedCard
@@ -158,11 +163,13 @@ fun MainScreen(
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
+  val activity = context as? Activity
   var showImageSourceDialog by rememberSaveable { mutableStateOf(false) }
   var showCategoryManager by rememberSaveable { mutableStateOf(false) }
   var showMigrationDialog by rememberSaveable { mutableStateOf(false) }
   var showPurchaseFilterDialog by rememberSaveable { mutableStateOf(false) }
   var showDefaultPurchaseDateDialog by rememberSaveable { mutableStateOf(false) }
+  var showBatchEditDialog by rememberSaveable { mutableStateOf(false) }
   var editorImagePath by rememberSaveable { mutableStateOf<String?>(null) }
   var editorInitialCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
   var selectedItemId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -172,7 +179,10 @@ fun MainScreen(
   var categoryPageCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
   var categoryPageSource by rememberSaveable { mutableStateOf(CATEGORY_PAGE_SOURCE_CLOSET) }
   var categoryPageReorderMode by rememberSaveable { mutableStateOf(false) }
+  var categoryPageSelectMode by rememberSaveable { mutableStateOf(false) }
+  var selectedBatchItemIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
   var canvasTargetItemIds by remember { mutableStateOf(emptyMap<String, String>()) }
+  var lastBackPressedAt by remember { mutableStateOf(0L) }
 
   val exportLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -248,9 +258,10 @@ fun MainScreen(
   }
 
   LaunchedEffect(categoryPageCategoryId, categoryPageSource) {
-    if (categoryPageCategoryId != null) {
-      categoryPageReorderMode = false
-    }
+    categoryPageReorderMode = false
+    categoryPageSelectMode = false
+    selectedBatchItemIds = emptyList()
+    showBatchEditDialog = false
   }
 
   LaunchedEffect(uiState.message) {
@@ -259,11 +270,58 @@ fun MainScreen(
     viewModel.clearMessage()
   }
 
+  BackHandler {
+    when {
+      previewImagePath != null -> previewImagePath = null
+      selectedItemId != null -> selectedItemId = null
+      editorImagePath != null -> {
+        editorImagePath?.let(viewModel::discardImage)
+        editorImagePath = null
+        editorInitialCategoryId = null
+      }
+      showImageSourceDialog -> {
+        showImageSourceDialog = false
+        editorInitialCategoryId = null
+      }
+      showBatchEditDialog -> showBatchEditDialog = false
+      showDefaultPurchaseDateDialog -> showDefaultPurchaseDateDialog = false
+      showPurchaseFilterDialog -> showPurchaseFilterDialog = false
+      showCategoryManager -> showCategoryManager = false
+      showMigrationDialog -> showMigrationDialog = false
+      categoryPageSelectMode -> {
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      }
+      categoryPageReorderMode -> categoryPageReorderMode = false
+      categoryPageCategoryId != null -> {
+        categoryPageCategoryId = null
+        categoryPageReorderMode = false
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      }
+      uiState.screenMode == WardrobeScreenMode.CANVAS -> {
+        viewModel.selectScreenMode(WardrobeScreenMode.CLOSET)
+        viewModel.selectCategory(null)
+      }
+      else -> {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressedAt < 2_000L) {
+          activity?.finish()
+        } else {
+          lastBackPressedAt = now
+          scope.launch { snackbarHostState.showSnackbar("再操作一次退出app") }
+        }
+      }
+    }
+  }
+
   WardrobeContent(
     uiState = uiState,
     categoryPageCategoryId = categoryPageCategoryId,
     categoryPageSource = categoryPageSource,
     categoryPageReorderMode = categoryPageReorderMode,
+    categoryPageSelectMode = categoryPageSelectMode,
+    selectedBatchItemIds = selectedBatchItemIds,
     canvasTargetItemIds = canvasTargetItemIds,
     onCategorySelected = {
       viewModel.selectScreenMode(WardrobeScreenMode.CLOSET)
@@ -272,31 +330,61 @@ fun MainScreen(
     onClosetSelected = {
       categoryPageCategoryId = null
       categoryPageReorderMode = false
+      categoryPageSelectMode = false
+      selectedBatchItemIds = emptyList()
       viewModel.selectScreenMode(WardrobeScreenMode.CLOSET)
       viewModel.selectCategory(null)
     },
     onCanvasSelected = {
       categoryPageCategoryId = null
       categoryPageReorderMode = false
+      categoryPageSelectMode = false
+      selectedBatchItemIds = emptyList()
       viewModel.selectScreenMode(WardrobeScreenMode.CANVAS)
     },
     onOpenCategoryPage = { category, source ->
       categoryPageCategoryId = category.id
       categoryPageSource = source
       categoryPageReorderMode = false
+      categoryPageSelectMode = false
+      selectedBatchItemIds = emptyList()
     },
     onCloseCategoryPage = {
       categoryPageCategoryId = null
       categoryPageReorderMode = false
+      categoryPageSelectMode = false
+      selectedBatchItemIds = emptyList()
     },
     onCanvasItemSelected = { category, item ->
       canvasTargetItemIds = canvasTargetItemIds + (category.id to item.id)
       categoryPageCategoryId = null
       categoryPageReorderMode = false
+      categoryPageSelectMode = false
+      selectedBatchItemIds = emptyList()
       viewModel.selectScreenMode(WardrobeScreenMode.CANVAS)
     },
-    onToggleCategoryReorder = { categoryPageReorderMode = !categoryPageReorderMode },
+    onToggleCategoryReorder = {
+      if (!categoryPageReorderMode) {
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      }
+      categoryPageReorderMode = !categoryPageReorderMode
+    },
     onReorderCategoryItems = viewModel::reorderClothingItems,
+    onToggleCategorySelect = {
+      if (categoryPageSelectMode) {
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      } else {
+        categoryPageReorderMode = false
+        categoryPageSelectMode = true
+        selectedBatchItemIds = emptyList()
+      }
+    },
+    onSelectedBatchItemsChanged = { selectedBatchItemIds = it },
+    onBatchEditClicked = {
+      if (selectedBatchItemIds.isNotEmpty()) showBatchEditDialog = true
+    },
     onPurchaseFilterClicked = { showPurchaseFilterDialog = true },
     onManageCategories = { showCategoryManager = true },
     onMigrationClicked = { showMigrationDialog = true },
@@ -394,6 +482,27 @@ fun MainScreen(
     )
   }
 
+  if (showBatchEditDialog) {
+    BatchEditDialog(
+      selectedCount = selectedBatchItemIds.size,
+      storageLocationTags = uiState.storageLocationTags,
+      onDismiss = { showBatchEditDialog = false },
+      onAddStorageLocationTag = viewModel::addStorageLocationTag,
+      onApply = { updateStorageLocation, storageLocation, updatePurchaseDate, purchaseDateMillis ->
+        viewModel.updateClothingBatch(
+          itemIds = selectedBatchItemIds,
+          updateStorageLocation = updateStorageLocation,
+          storageLocation = storageLocation,
+          updatePurchaseDate = updatePurchaseDate,
+          purchaseDateMillis = purchaseDateMillis,
+        )
+        showBatchEditDialog = false
+        categoryPageSelectMode = false
+        selectedBatchItemIds = emptyList()
+      },
+    )
+  }
+
   editorImagePath?.let { imagePath ->
     AddClothingDialog(
       imagePath = imagePath,
@@ -467,6 +576,8 @@ internal fun WardrobeContent(
   categoryPageCategoryId: String? = null,
   categoryPageSource: String = CATEGORY_PAGE_SOURCE_CLOSET,
   categoryPageReorderMode: Boolean = false,
+  categoryPageSelectMode: Boolean = false,
+  selectedBatchItemIds: List<String> = emptyList(),
   canvasTargetItemIds: Map<String, String> = emptyMap(),
   onCategorySelected: (String?) -> Unit = {},
   onClosetSelected: () -> Unit = {},
@@ -476,6 +587,9 @@ internal fun WardrobeContent(
   onCanvasItemSelected: (WardrobeCategory, ClothingItem) -> Unit = { _, _ -> },
   onToggleCategoryReorder: () -> Unit = {},
   onReorderCategoryItems: (List<String>) -> Unit = {},
+  onToggleCategorySelect: () -> Unit = {},
+  onSelectedBatchItemsChanged: (List<String>) -> Unit = {},
+  onBatchEditClicked: () -> Unit = {},
   onPurchaseFilterClicked: () -> Unit,
   onManageCategories: () -> Unit,
   onMigrationClicked: () -> Unit,
@@ -514,6 +628,8 @@ internal fun WardrobeContent(
           category = activeCategory,
           items = uiState.dateFilteredItems.filter { it.categoryId == activeCategory.id },
           reorderMode = categoryPageReorderMode,
+          selectMode = categoryPageSelectMode,
+          selectedItemIds = selectedBatchItemIds,
           onBack = onCloseCategoryPage,
           onItemSelected = { item ->
             if (categoryPageSource == CATEGORY_PAGE_SOURCE_CANVAS) {
@@ -526,6 +642,9 @@ internal fun WardrobeContent(
           onDelete = onDelete,
           onToggleReorder = onToggleCategoryReorder,
           onReorderItems = onReorderCategoryItems,
+          onToggleSelect = onToggleCategorySelect,
+          onSelectedItemIdsChanged = onSelectedBatchItemsChanged,
+          onBatchEditClicked = onBatchEditClicked,
           onFilterClicked = onPurchaseFilterClicked,
         )
         return@Column
@@ -807,17 +926,23 @@ private fun CategoryItemsPage(
   category: WardrobeCategory,
   items: List<ClothingItem>,
   reorderMode: Boolean,
+  selectMode: Boolean,
+  selectedItemIds: List<String>,
   onBack: () -> Unit,
   onItemSelected: (ClothingItem) -> Unit,
   onEditItem: (ClothingItem) -> Unit,
   onDelete: (ClothingItem) -> Unit,
   onToggleReorder: () -> Unit,
   onReorderItems: (List<String>) -> Unit,
+  onToggleSelect: () -> Unit,
+  onSelectedItemIdsChanged: (List<String>) -> Unit,
+  onBatchEditClicked: () -> Unit,
   onFilterClicked: () -> Unit,
 ) {
   var draftItemIds by rememberSaveable(category.id) { mutableStateOf<List<String>>(emptyList()) }
   val itemIds = items.map { it.id }
   val itemById = items.associateBy { it.id }
+  val selectedIdSet = selectedItemIds.toSet()
   val draftIds =
     if (reorderMode) {
       val existingIds = draftItemIds.filter { it in itemById }
@@ -831,6 +956,25 @@ private fun CategoryItemsPage(
     if (!reorderMode) {
       draftItemIds = itemIds
     }
+  }
+
+  LaunchedEffect(selectMode, itemIds) {
+    val validSelectedIds = selectedItemIds.filter { it in itemById }.distinct()
+    if (!selectMode && selectedItemIds.isNotEmpty()) {
+      onSelectedItemIdsChanged(emptyList())
+    } else if (validSelectedIds != selectedItemIds) {
+      onSelectedItemIdsChanged(validSelectedIds)
+    }
+  }
+
+  fun toggleSelected(item: ClothingItem) {
+    val nextSelectedIds =
+      if (item.id in selectedIdSet) {
+        selectedItemIds.filterNot { it == item.id }
+      } else {
+        selectedItemIds + item.id
+      }
+    onSelectedItemIdsChanged(nextSelectedIds.distinct())
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
@@ -883,12 +1027,15 @@ private fun CategoryItemsPage(
               modifier = Modifier.animateItem(),
               item = item,
               reorderMode = false,
+              selectMode = selectMode,
+              isSelected = item.id in selectedIdSet,
               isDragging = false,
               dragRotation = 0f,
               onDragStart = {},
               onDrag = {},
               onDragEnd = {},
               onItemSelected = { onItemSelected(item) },
+              onSelectionToggle = { toggleSelected(item) },
               onEditItem = { onEditItem(item) },
               onDelete = { onDelete(item) },
             )
@@ -909,6 +1056,7 @@ private fun CategoryItemsPage(
       ) {
         Button(
           modifier = Modifier.weight(1f).height(46.dp),
+          enabled = !selectMode,
           onClick = {
             if (reorderMode && draftIds != itemIds) {
               onReorderItems(draftIds)
@@ -919,16 +1067,36 @@ private fun CategoryItemsPage(
           },
         ) {
           Icon(if (reorderMode) Icons.Outlined.Save else Icons.Outlined.Edit, contentDescription = null)
-          Spacer(Modifier.width(8.dp))
-          Text(if (reorderMode) "完成排序" else "拖动排序")
+          Spacer(Modifier.width(6.dp))
+          Text(if (reorderMode) "完成" else "拖动", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Button(
           modifier = Modifier.weight(1f).height(46.dp),
-          onClick = onFilterClicked,
+          enabled = !reorderMode,
+          onClick = onToggleSelect,
         ) {
-          Icon(Icons.Outlined.FilterList, contentDescription = null)
-          Spacer(Modifier.width(8.dp))
-          Text("筛选")
+          Icon(if (selectMode) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, contentDescription = null)
+          Spacer(Modifier.width(6.dp))
+          Text(if (selectMode) "取消" else "选择", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Button(
+          modifier = Modifier.weight(1f).height(46.dp),
+          enabled = !selectMode || selectedIdSet.isNotEmpty(),
+          onClick = {
+            if (selectMode) {
+              onBatchEditClicked()
+            } else {
+              onFilterClicked()
+            }
+          },
+        ) {
+          Icon(if (selectMode) Icons.Outlined.Edit else Icons.Outlined.FilterList, contentDescription = null)
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = if (selectMode) "批量${selectedIdSet.size}" else "筛选",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
@@ -1162,12 +1330,15 @@ private fun CategoryItemCard(
   modifier: Modifier = Modifier,
   item: ClothingItem,
   reorderMode: Boolean,
+  selectMode: Boolean = false,
+  isSelected: Boolean = false,
   isDragging: Boolean,
   dragRotation: Float,
   onDragStart: (Offset) -> Unit,
   onDrag: (Offset) -> Unit,
   onDragEnd: () -> Unit,
   onItemSelected: () -> Unit,
+  onSelectionToggle: () -> Unit = {},
   onEditItem: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -1224,7 +1395,15 @@ private fun CategoryItemCard(
           },
         ),
     shape = RoundedCornerShape(8.dp),
-    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    colors =
+      CardDefaults.elevatedCardColors(
+        containerColor =
+          if (selectMode && isSelected) {
+            MaterialTheme.colorScheme.secondaryContainer
+          } else {
+            MaterialTheme.colorScheme.surface
+          },
+      ),
     elevation = CardDefaults.elevatedCardElevation(defaultElevation = liftElevation),
   ) {
     Column {
@@ -1235,10 +1414,10 @@ private fun CategoryItemCard(
             .fillMaxWidth()
             .aspectRatio(1f)
             .then(
-              if (reorderMode) {
-                Modifier
-              } else {
-                Modifier.clickable(onClick = onItemSelected)
+              when {
+                reorderMode -> Modifier
+                selectMode -> Modifier.clickable(onClick = onSelectionToggle)
+                else -> Modifier.clickable(onClick = onItemSelected)
               },
             ),
         sampleSize = 900,
@@ -1258,12 +1437,21 @@ private fun CategoryItemCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          Row {
-            IconButton(onClick = onEditItem, modifier = Modifier.size(32.dp)) {
-              Icon(Icons.Outlined.Edit, contentDescription = "编辑衣服")
+          if (selectMode) {
+            IconButton(onClick = onSelectionToggle, modifier = Modifier.size(32.dp)) {
+              Icon(
+                imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "取消选择" else "选择衣服",
+              )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-              Icon(Icons.Outlined.Delete, contentDescription = "删除衣服")
+          } else {
+            Row {
+              IconButton(onClick = onEditItem, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Edit, contentDescription = "编辑衣服")
+              }
+              IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Delete, contentDescription = "删除衣服")
+              }
             }
           }
         }
@@ -1760,6 +1948,96 @@ private fun ClothingDetailDialog(
         TextButton(onClick = onDismiss) {
           Text("关闭")
         }
+      }
+    },
+  )
+}
+
+@Composable
+private fun BatchEditDialog(
+  selectedCount: Int,
+  storageLocationTags: List<StorageLocationTag>,
+  onDismiss: () -> Unit,
+  onAddStorageLocationTag: (String) -> Unit,
+  onApply: (
+    updateStorageLocation: Boolean,
+    storageLocation: String,
+    updatePurchaseDate: Boolean,
+    purchaseDateMillis: Long?,
+  ) -> Unit,
+) {
+  var updateStorageLocation by rememberSaveable { mutableStateOf(false) }
+  var storageLocation by rememberSaveable { mutableStateOf("") }
+  var updatePurchaseDate by rememberSaveable { mutableStateOf(false) }
+  var purchaseDateText by rememberSaveable { mutableStateOf("") }
+  val purchaseDateMillis = parseDateInput(purchaseDateText)
+  val isPurchaseDateValid = !updatePurchaseDate || purchaseDateText.isBlank() || purchaseDateMillis != null
+  val canApply = selectedCount > 0 && (updateStorageLocation || updatePurchaseDate) && isPurchaseDateValid
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("批量编辑") },
+    text = {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          text = "已选择 $selectedCount 件衣服",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Checkbox(
+            checked = updateStorageLocation,
+            onCheckedChange = { updateStorageLocation = it },
+          )
+          Text("修改收纳位置", style = MaterialTheme.typography.bodyLarge)
+        }
+        if (updateStorageLocation) {
+          StorageLocationInput(
+            value = storageLocation,
+            tags = storageLocationTags,
+            onValueChange = { storageLocation = it },
+            onAddTag = onAddStorageLocationTag,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Checkbox(
+            checked = updatePurchaseDate,
+            onCheckedChange = { updatePurchaseDate = it },
+          )
+          Text("修改购买时间", style = MaterialTheme.typography.bodyLarge)
+        }
+        if (updatePurchaseDate) {
+          DateInputField(
+            label = "购买时间（可选）",
+            value = purchaseDateText,
+            onValueChange = { purchaseDateText = it },
+            isError = !isPurchaseDateValid,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        enabled = canApply,
+        onClick = {
+          onApply(updateStorageLocation, storageLocation, updatePurchaseDate, purchaseDateMillis)
+        },
+      ) {
+        Text("应用")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("取消")
       }
     },
   )

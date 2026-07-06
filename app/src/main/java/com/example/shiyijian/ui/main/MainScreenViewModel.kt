@@ -213,6 +213,34 @@ class MainScreenViewModel(
     }
   }
 
+  fun updateClothingBatch(
+    itemIds: List<String>,
+    updateStorageLocation: Boolean,
+    storageLocation: String,
+    updatePurchaseDate: Boolean,
+    purchaseDateMillis: Long?,
+  ) {
+    val cleanItemIds = itemIds.distinct()
+    if (cleanItemIds.isEmpty()) {
+      message.value = "请先选择衣服"
+      return
+    }
+    if (!updateStorageLocation && !updatePurchaseDate) {
+      message.value = "请选择要修改的信息"
+      return
+    }
+    viewModelScope.launch {
+      repository.updateItemsBatch(
+        itemIds = cleanItemIds,
+        updateStorageLocation = updateStorageLocation,
+        storageLocation = storageLocation,
+        updatePurchaseDate = updatePurchaseDate,
+        purchaseDateMillis = purchaseDateMillis,
+      )
+      message.value = "已批量更新 ${cleanItemIds.size} 件衣服"
+    }
+  }
+
   fun deleteClothing(item: ClothingItem) {
     viewModelScope.launch {
       repository.deleteItem(item.id)
